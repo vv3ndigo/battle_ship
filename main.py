@@ -151,17 +151,91 @@ def is_board_compatible(board, board_state):
     return True
 def map_generator(board_state):
     prob_map=np.zeros((8,8))
-    for _ in range(55000):
+    for _ in range(40000):
         board=np.zeros((8,8))
         place_fleet(board,ships)
         if is_board_compatible(board,board_state):
             prob_map+=(board==1)
     return normalization(prob_map)
+def is_sunk(game_board, shot, board_state):
+    i, j = shot
 
-    
+    ship_cells = [(i, j)]
 
+    # вверх/вниз/влево/вправо (как у тебя)
+    x, y = i - 1, j
+    while x >= 0 and game_board[x][y] == 1:
+        ship_cells.append((x, y))
+        x -= 1
 
-# heat_map=np.zeros((8,8))
+    x, y = i + 1, j
+    while x < 8 and game_board[x][y] == 1:
+        ship_cells.append((x, y))
+        x += 1
+
+    x, y = i, j + 1
+    while y < 8 and game_board[x][y] == 1:
+        ship_cells.append((x, y))
+        y += 1
+
+    x, y = i, j - 1
+    while y >= 0 and game_board[x][y] == 1:
+        ship_cells.append((x, y))
+        y -= 1
+
+    # проверка
+    for x, y in ship_cells:
+        if board_state[x][y] != 2:
+            return False, ship_cells
+
+    return True, ship_cells
+def detect_direction(active_hits):
+    if len(active_hits) < 2:
+        return None
+
+    (x1, y1), (x2, y2) = active_hits[0], active_hits[1]
+
+    if x1 == x2:
+        return "HORIZONTAL"
+    if y1 == y2:
+        return "VERTICAL"
+
+    return None
+def get_ship_ends(active_hits, direction):
+    xs = [x for x, y in active_hits]
+    ys = [y for x, y in active_hits]
+
+    if direction == "HORIZONTAL":
+        row = xs[0]
+        left = (row, min(ys) - 1)
+        right = (row, max(ys) + 1)
+        return [left, right]
+
+    if direction == "VERTICAL":
+        col = ys[0]
+        up = (min(xs) - 1, col)
+        down = (max(xs) + 1, col)
+        return [up, down]
+
+    return []
+def mark_surrounding_miss(board_state, ship_cells):
+    ship_set = set(ship_cells)
+
+    for x, y in ship_cells:
+        for dx in [-1, 0, 1]:
+            for dy in [-1, 0, 1]:
+
+                nx, ny = x + dx, y + dy
+
+                if 0 <= nx < 8 and 0 <= ny < 8:
+
+                    # не трогаем сам корабль
+                    if (nx, ny) in ship_set:
+                        continue
+
+                    # не перезаписываем попадания
+                    if board_state[nx][ny] == 0:
+                        board_state[nx][ny] = 1
 # for i in range(1500000):
 #     place_fleet(board,ships)
 #     heat_map += (board == 1)
@@ -183,21 +257,93 @@ norm2800k=normalization(board2800k)
 already_shot = set()
 board_state = np.zeros((8,8))
 prob_map=norm2800k
-
+mode = "HUNT"
+target_queue = []
+target_direction = None
 place_fleet(game_board,ships)
+active_hits=[]
+
 while True:
-    shot = choose_shot(prob_map, already_shot)
+
+    # =========================
+    # ВЫБОР ВЫСТРЕЛА
+    # =========================
+
+    if mode == "TARGET":
+
+        # 🔥 V4 TARGET MODE
+        if target_direction is None:
+            candidates = []
+
+            for x, y in active_hits:
+                candidates.extend([
+                    (x-1, y), (x+1, y),
+                    (x, y-1), (x, y+1)
+                ])
+        else:
+            candidates = get_ship_ends(active_hits, target_direction)
+
+        candidates = [
+            c for c in candidates
+            if 0 <= c[0] < 8
+            and 0 <= c[1] < 8
+            and c not in already_shot
+        ]
+
+        if candidates:
+            shot = candidates[0]
+        else:
+            mode = "HUNT"
+            shot = choose_shot(prob_map, already_shot)
+
+    else:
+        shot = choose_shot(prob_map, already_shot)
+
     if shot is None:
         break
+
     i, j = shot
     print("стреляем:", shot)
     already_shot.add(shot)
 
-    if game_board[i][j]==1:
-        print('!ПОПАЛ!')
-        board_state[i][j]=2
-    elif game_board[i][j]==0:
-        print('мимо...')
-        board_state[i][j]=1
-    prob_map = map_generator(board_state)
+    # =========================
+    # HIT / MISS
+    # =========================
+
+    if game_board[i][j] == 1:
+        print("!ПОПАЛ!")
+
+        board_state[i][j] = 2
+        active_hits.append((i, j))
+
+        mode = "TARGET"
+        target_direction = detect_direction(active_hits)
+
+        # =========================
+        # CHECK SUNK
+        # =========================
+
+        sunk, ship_cells = is_sunk(game_board, (i, j), board_state)
+
+        if sunk:
+            print("КОРАБЛЬ ПОТОПЛЕН!")
+
+            for x, y in ship_cells:
+                board_state[x][y] = 2
+
+            mark_surrounding_miss(board_state, ship_cells)
+
+            active_hits.clear()
+            target_direction = None
+            mode = "HUNT"
+
+    else:
+        print("мимо...")
+        board_state[i][j] = 1
+        prob_map = map_generator(board_state)
+
+    # =========================
+    # ОБНОВЛЕНИЕ
+    # =========================
+
     print_board(board_state)
